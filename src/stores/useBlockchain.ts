@@ -17,6 +17,18 @@ import { useBlockModule } from '@/modules/[chain]/block/block';
 import { DEFAULT } from '@/libs';
 import { hexToRgb, rgbToHsl } from '@/libs/utils';
 
+function isArchiveEndpoint(endpoint?: Endpoint): boolean {
+  if (!endpoint) return false;
+  return (
+    (endpoint as { archive?: boolean }).archive === true ||
+    /archive/i.test(endpoint.address || '')
+  );
+}
+
+function archiveRestAddress(endpoints?: Endpoint[]): string | undefined {
+  return endpoints?.find((endpoint) => isArchiveEndpoint(endpoint))?.address;
+}
+
 export const useBlockchain = defineStore('blockchain', {
   state: () => {
     return {
@@ -147,9 +159,10 @@ export const useBlockchain = defineStore('blockchain', {
       } else {
         const all = this.current?.endpoints?.rest;
         if (all) {
-          const rn = Math.random();
-          const endpoint = all[Math.floor(rn * all.length)];
-          return endpoint;
+          // Keep block and balance queries on a live node. Tx search uses the archive LCD.
+          const live = all.filter((endpoint) => !isArchiveEndpoint(endpoint));
+          const pool = live.length ? live : all;
+          return pool[Math.floor(Math.random() * pool.length)];
         }
       }
     },
@@ -162,7 +175,11 @@ export const useBlockchain = defineStore('blockchain', {
     async setRestEndpoint(endpoint: Endpoint) {
       this.connErr = '';
       this.endpoint = endpoint;
-      this.rpc = CosmosRestClient.newStrategy(endpoint.address, this.current);
+      this.rpc = CosmosRestClient.newStrategy(
+        endpoint.address,
+        this.current,
+        archiveRestAddress(this.current?.endpoints?.rest)
+      );
       localStorage.setItem(`endpoint-${this.chainName}`, JSON.stringify(endpoint));
     },
     async setCurrent(name: string) {

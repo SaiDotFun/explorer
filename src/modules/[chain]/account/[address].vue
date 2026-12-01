@@ -3,7 +3,7 @@ import { useBlockchain, useFormatter, useStakingStore, useTxDialog } from '@/sto
 import DynamicComponent from '@/components/dynamic/DynamicComponent.vue';
 import DonutChart from '@/components/charts/DonutChart.vue';
 import { computed, ref } from '@vue/reactivity';
-import { onMounted } from 'vue';
+import { watch } from 'vue';
 import { Icon } from '@iconify/vue';
 
 import type { AuthAccount, Delegation, TxResponse, DelegatorRewards, UnbondingResponses } from '@/types';
@@ -18,17 +18,16 @@ const stakingStore = useStakingStore();
 const dialog = useTxDialog();
 const format = useFormatter();
 const account = ref({} as AuthAccount);
-const txs = ref({} as TxResponse[]);
+const txs = ref([] as TxResponse[]);
+const txsLoaded = ref(false);
 const delegations = ref([] as Delegation[]);
 const rewards = ref({} as DelegatorRewards);
 const balances = ref([] as Coin[]);
 const recentReceived = ref([] as TxResponse[]);
+const receivedLoaded = ref(false);
 const unbonding = ref([] as UnbondingResponses[]);
 const unbondingTotal = ref(0);
 const chart = {};
-onMounted(() => {
-  loadAccount(props.address);
-});
 const totalAmountByCategory = computed(() => {
   let sumDel = 0;
   delegations.value?.forEach((x) => {
@@ -77,17 +76,34 @@ const totalValue = computed(() => {
 });
 
 function loadAccount(address: string) {
+  txs.value = [];
+  txsLoaded.value = false;
+  recentReceived.value = [];
+  receivedLoaded.value = false;
+  delegations.value = [];
+  unbonding.value = [];
+  unbondingTotal.value = 0;
+  if (!blockchain.rpc) {
+    txsLoaded.value = true;
+    receivedLoaded.value = true;
+    return;
+  }
   blockchain.rpc.getAuthAccount(address).then((x) => {
     account.value = x.account;
   });
-  blockchain.rpc.getTxsBySender(address).then((x) => {
-    txs.value = x.tx_responses;
-  });
+  blockchain.rpc
+    .getTxsBySender(address)
+    .then((x) => {
+      txs.value = (x.tx_responses || []).slice(0, 20);
+    })
+    .finally(() => {
+      txsLoaded.value = true;
+    });
   blockchain.rpc.getDistributionDelegatorRewards(address).then((x) => {
     rewards.value = x;
   });
   blockchain.rpc.getStakingDelegations(address).then((x) => {
-    delegations.value = x.delegation_responses;
+    delegations.value = x.delegation_responses || [];
   });
   blockchain.rpc.getBankBalances(address).then((x) => {
     balances.value = x.balances;
@@ -101,11 +117,24 @@ function loadAccount(address: string) {
     });
   });
 
-  const receivedQuery = `?&pagination.reverse=true&events=coin_received.receiver='${address}'&pagination.limit=5`;
-  blockchain.rpc.getTxs(receivedQuery, {}).then((x) => {
-    recentReceived.value = x.tx_responses;
-  });
+  const receivedQuery = `?order_by=2&events=coin_received.receiver='${address}'&pagination.limit=5`;
+  blockchain.rpc
+    .getTxs(receivedQuery, {})
+    .then((x) => {
+      recentReceived.value = (x.tx_responses || []).slice(0, 5);
+    })
+    .finally(() => {
+      receivedLoaded.value = true;
+    });
 }
+
+watch(
+  () => props.address,
+  (address) => {
+    if (address) loadAccount(String(address));
+  },
+  { immediate: true }
+);
 
 function updateEvent() {
   loadAccount(props.address);
@@ -433,7 +462,12 @@ function mapAmount(events: { type: string; attributes: { key: string; value: str
             </tr>
           </thead>
           <tbody class="text-sm">
-            <tr v-if="txs.length === 0">
+            <tr v-if="!txsLoaded">
+              <td colspan="10">
+                <div class="text-center"><span class="loading loading-spinner loading-sm"></span></div>
+              </td>
+            </tr>
+            <tr v-else-if="txs.length === 0">
               <td colspan="10">
                 <div class="text-center">{{ $t('account.no_transactions') }}</div>
               </td>
@@ -485,7 +519,12 @@ function mapAmount(events: { type: string; attributes: { key: string; value: str
             </tr>
           </thead>
           <tbody class="text-sm">
-            <tr v-if="recentReceived.length === 0">
+            <tr v-if="!receivedLoaded">
+              <td colspan="10">
+                <div class="text-center"><span class="loading loading-spinner loading-sm"></span></div>
+              </td>
+            </tr>
+            <tr v-else-if="recentReceived.length === 0">
               <td colspan="10">
                 <div class="text-center">{{ $t('account.no_transactions') }}</div>
               </td>

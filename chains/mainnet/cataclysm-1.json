@@ -3,26 +3,26 @@
   "registry_name": "cataclysm-1",
   "api": [
     {
-      "address": "https://lcd.archive.nibiru.fi",
+      "address": "https://lcd.nibiru.fi",
       "provider": "Nibiru",
       "archive": false
     },
     {
-      "address": "https://lcd.nibiru.fi",
+      "address": "https://lcd.archive.nibiru.fi",
       "provider": "Nibiru",
-      "archive": false
+      "archive": true
     }
   ],
   "rpc": [
     {
-      "address": "https://rpc.archive.nibiru.fi",
+      "address": "https://rpc.nibiru.fi",
       "provider": "Nibiru",
       "archive": false
     },
     {
-      "address": "https://rpc.nibiru.fi",
+      "address": "https://rpc.archive.nibiru.fi",
       "provider": "Nibiru",
-      "archive": false
+      "archive": true
     }
   ],
   "sdk_version": "0.45.5",
