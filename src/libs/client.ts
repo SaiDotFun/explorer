@@ -17,23 +17,51 @@ import semver from 'semver';
 export class BaseRestClient<R extends AbstractRegistry> {
   version: string;
   endpoint: string;
+  // Pruned nodes keep the tx index but can no longer load those blocks.
+  historyEndpoint: string;
   registry: R;
-  constructor(endpoint: string, registry: R, version?: string) {
+  constructor(
+    endpoint: string,
+    registry: R,
+    version?: string,
+    historyEndpoint?: string
+  ) {
     this.endpoint = endpoint;
     this.registry = registry;
     this.version = version || 'v0.40';
+    this.historyEndpoint = historyEndpoint || endpoint;
   }
   async request<T>(
     request: Request<T>,
     args: Record<string, any>,
     query = '',
-    adapter?: (source: any) => Promise<T>
+    adapter?: (source: any) => Promise<T>,
+    base = this.endpoint
   ) {
-    let url = `${request.url.startsWith('http') ? '' : this.endpoint}${request.url}${query}`;
+    let url = `${request.url.startsWith('http') ? '' : base}${request.url}${query}`;
     Object.keys(args).forEach((k) => {
       url = url.replace(`{${k}}`, args[k] || '');
     });
     return fetchData<T>(url, adapter || request.adapter);
+  }
+  // Tx search has to read blocks the live node may have pruned. Try the
+  // archive LCD first, then the selected endpoint.
+  async requestHistory<T>(
+    request: Request<T>,
+    args: Record<string, any>,
+    query = '',
+    adapter?: (source: any) => Promise<T>
+  ) {
+    const bases = [...new Set([this.historyEndpoint, this.endpoint].filter(Boolean))];
+    let lastError: unknown;
+    for (const base of bases) {
+      try {
+        return await this.request(request, args, query, adapter, base);
+      } catch (error) {
+        lastError = error;
+      }
+    }
+    throw lastError;
   }
   async get<T>(request: Request<T>, args: Record<string, any>, query = '') {
     let url = `${request.url.startsWith('http') ? '' : this.endpoint}${request.url}${query}`;
@@ -66,7 +94,7 @@ export class CosmosRestClient extends BaseRestClient<RequestRegistry> {
     return new CosmosRestClient(endpoint, DEFAULT);
   }
 
-  static newStrategy(endpoint: string, chain: any) {
+  static newStrategy(endpoint: string, chain: any, historyEndpoint?: string) {
     // sdk version of current chain
     const ver =
       localStorage.getItem(`sdk_version_${chain.chainName}`) ||
@@ -80,7 +108,7 @@ export class CosmosRestClient extends BaseRestClient<RequestRegistry> {
         profile = findApiProfileBySDKVersion(ver);
       }
     }
-    return new CosmosRestClient(endpoint, profile || DEFAULT, ver);
+    return new CosmosRestClient(endpoint, profile || DEFAULT, ver, historyEndpoint);
   }
 
   // Auth Module
@@ -328,17 +356,19 @@ export class CosmosRestClient extends BaseRestClient<RequestRegistry> {
       query
     );
   }
+  private txSearchUsesQueryParam() {
+    const version = (this.version || '').replaceAll('v', '');
+    return Boolean(semver.valid(version) && semver.gte(version, '0.50.0'));
+  }
   // tx
   async getTxsBySender(sender: string, page?: PageRequest) {
     if (!page) page = new PageRequest();
-
-    let query = `?events=message.sender='${sender}'&pagination.limit=${page.limit}&pagination.offset=${
-      page.offset || 0
-    }`;
-    if (semver.gte(this.version.replaceAll('v', ''), '0.50.0')) {
-      query = `?query=message.sender='${sender}'&pagination.limit=${page.limit}&pagination.offset=${page.offset || 0}`;
-    }
-    return this.request(this.registry.tx_txs, {}, query);
+    const eventKey = this.txSearchUsesQueryParam() ? 'query' : 'events';
+    // order_by=2 is ORDER_BY_DESC, so the page is the newest activity.
+    const query = `?${eventKey}=message.sender='${sender}'&order_by=2&pagination.limit=${
+      page.limit
+    }&pagination.offset=${page.offset || 0}`;
+    return this.requestHistory(this.registry.tx_txs, {}, query);
   }
   // query ibc sending msgs
   // ?&pagination.reverse=true&events=send_packet.packet_src_channel='${channel}'&events=send_packet.packet_src_port='${port}'
@@ -346,26 +376,20 @@ export class CosmosRestClient extends BaseRestClient<RequestRegistry> {
   // ?&pagination.reverse=true&events=recv_packet.packet_dst_channel='${channel}'&events=recv_packet.packet_dst_port='${port}'
   async getTxs(query: string, params: any, page?: PageRequest) {
     if (!page) page = new PageRequest();
-    if (semver.gte(this.version.replaceAll('v', ''), '0.50.0')) {
-      let query_edit = query.replaceAll('events=', 'query=');
-      return this.request(
-        this.registry.tx_txs,
-        params,
-        `${query_edit}&${page.toQueryString()}`
-      );
-    } else {
-      return this.request(
-        this.registry.tx_txs,
-        params,
-        `${query}&${page.toQueryString()}`
-      );
-    }
+    const queryText = this.txSearchUsesQueryParam()
+      ? query.replaceAll('events=', 'query=')
+      : query;
+    return this.requestHistory(
+      this.registry.tx_txs,
+      params,
+      `${queryText}&${page.toQueryString()}`
+    );
   }
   async getTxsAt(height: string | number) {
     return this.request(this.registry.tx_txs_block, { height });
   }
   async getTx(hash: string) {
-    return this.request(this.registry.tx_hash, { hash });
+    return this.requestHistory(this.registry.tx_hash, { hash });
   }
 
   // mint
